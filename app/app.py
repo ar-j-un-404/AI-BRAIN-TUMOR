@@ -433,7 +433,7 @@ elif page == 'T1 classification':
     )
 
 
-elif page == 'Models & results':
+elif page=='Models & results':
 
     st.subheader('Connected models')
 
