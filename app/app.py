@@ -1,4 +1,3 @@
-
 import json
 import shutil
 import uuid
@@ -12,7 +11,8 @@ from quantification import quantify_segmentation
 from engine import prepare_inputs, mask_bytes, measurements
 from viewer import build_viewer
 from app_support import analysis_bundle, report_payload
-from integrations import run_segment, classify_t1
+from integrations import run_segment, classify_t1, explain_small3d
+from registration import register_modalities
 
 
 st.set_page_config(page_title='BrainTumor AI · Connected', layout='wide')
@@ -73,6 +73,11 @@ if page == 'MRI segmentation & 3D':
             type=['nii', 'gz']
         )
 
+    registration_enabled = st.checkbox(
+        'Automatically register T1w, T1ce and T2w to FLAIR',
+        disabled=source != 'Four assigned local modalities'
+    )
+
     ref = st.text_input('Optional reference mask path (MSD labels 0,1,2,3)')
 
     confirmed = st.checkbox(
@@ -83,6 +88,8 @@ if page == 'MRI segmentation & 3D':
 
         st.session_state.pop('seg_case', None)
         st.session_state.pop('seg_paths', None)
+        st.session_state.pop('seg_registration', None)
+        st.session_state.pop('seg_original_paths', None)
         st.session_state.seg_results = {}
         st.session_state.pop('seg_bundle', None)
 
@@ -112,12 +119,21 @@ if page == 'MRI segmentation & 3D':
             ]
 
             reference = ref.strip().strip('"') or None
+            original_paths = list(paths)
+            registration_report = None
 
-            with st.spinner('Checking MRI geometry and preparing display…'):
+            if registration_enabled:
+                registration_dir = HERE / 'sessions' / ('registration_' + uuid.uuid4().hex)
+                with st.spinner('Registering MRI modalities to FLAIR...'):
+                    paths, registration_report = register_modalities(paths, registration_dir)
+
+            with st.spinner('Checking MRI geometry and preparing display...'):
                 case = prepare_inputs(paths, reference)
 
             st.session_state.seg_case = case
             st.session_state.seg_paths = paths
+            st.session_state.seg_original_paths = original_paths
+            st.session_state.seg_registration = registration_report
             st.session_state.seg_description = (
                 upload.name if upload is not None else paths[0]
             )
@@ -133,6 +149,13 @@ if page == 'MRI segmentation & 3D':
             'Loaded scan: ' + st.session_state.seg_description
             + ' · Changing a path requires Load MRI again.'
         )
+
+        registration_report = st.session_state.get('seg_registration')
+        if registration_report:
+            st.success('MRI registration completed. FLAIR is the fixed reference.')
+            with st.expander('Registration quality and geometry report'):
+                st.json(registration_report)
+            st.warning('Registration metrics are optimization diagnostics, not proof of anatomical accuracy. Review the aligned images before interpreting segmentation.')
 
         choices = [
             'nnU-Net 3D (reviewed final)',
@@ -307,7 +330,50 @@ if page == 'MRI segmentation & 3D':
 
             extra = result['extra']
 
-            if 'entropy' in extra:
+            sure3d = extra.get('sure3d')
+            if sure3d and sure3d.get('subregions'):
+                st.divider()
+                st.subheader('SURE-3D — Subregion reliability indicators')
+                st.caption(
+                    'Experimental, uncalibrated indicators; not predicted '
+                    'measurement errors or clinical confidence.'
+                )
+
+                regions = sure3d['subregions']
+                cols = st.columns(3)
+
+                for col, name in zip(cols, ('WT', 'TC', 'ET')):
+                    features = regions[name]
+                    with col:
+                        st.markdown(f'**{name}**')
+                        st.metric('Volume (mL)', f"{features['volume_ml']:.3f}")
+                        st.metric(
+                            'Connected components',
+                            features['connected_components']
+                        )
+                        st.metric(
+                            'Boundary voxel fraction',
+                            f"{features['boundary_voxel_fraction']:.3f}"
+                        )
+
+                        if 'entropy_mean' in features:
+                            st.metric(
+                                'Mean predictive entropy',
+                                f"{features['entropy_mean']:.3f}"
+                            )
+
+                        if 'mi_mean' in features:
+                            st.metric(
+                                'Mean mutual information',
+                                f"{features['mi_mean']:.3f}"
+                            )
+
+                st.caption(
+                    f"Method: {sure3d.get('method', 'SURE-3D')} | "
+                    f"Status: {sure3d.get('status', 'not calibrated')}"
+                )
+
+            if extra.get('entropy') is not None or extra.get('mi') is not None:
                 z = st.slider(
                     'Uncertainty axial slice',
                     0,
@@ -315,11 +381,91 @@ if page == 'MRI segmentation & 3D':
                     case['shape'][2] // 2
                 )
 
-                st.image(
-                    extra['entropy'][:, :, z].T[::-1],
-                    caption='Small 3D predictive entropy — not calibrated confidence',
-                    clamp=True
+                if extra.get('entropy') is not None:
+                    st.subheader('Predictive entropy')
+                    st.image(extra['entropy'][:, :, z].T[::-1], caption='Predictive entropy - not calibrated confidence', clamp=True)
+
+                if extra.get('mi') is not None:
+                    st.subheader('Mutual information')
+                    st.image(extra['mi'][:, :, z].T[::-1], caption='Mutual information - model uncertainty', clamp=True)
+
+            if active == 'Small 3D segmentation':
+                st.divider()
+                st.subheader('Explainable AI — 3D Grad-CAM')
+                st.caption(
+                    'Model-attribution visualisation. It is not clinical evidence '
+                    'or a validated tumour-localisation method.'
                 )
+
+                target_label = st.selectbox(
+                    'Tumour label to explain',
+                    [1, 2, 3],
+                    format_func=lambda value: {
+                        1: 'Label 1',
+                        2: 'Label 2',
+                        3: 'Label 3'
+                    }[value],
+                    key='xai_target_class'
+                )
+
+                if st.button('Generate Grad-CAM heatmap'):
+                    try:
+                        with st.spinner('Generating 3D Grad-CAM...'):
+                            heatmap = explain_small3d(
+                                project,
+                                case,
+                                target_class=target_label
+                            )
+                        st.session_state['xai_heatmap'] = heatmap
+                        st.session_state['xai_heatmap_target'] = target_label
+                        st.success('Grad-CAM generated.')
+                    except Exception as e:
+                        st.session_state.pop('xai_heatmap', None)
+                        st.error('Grad-CAM could not be generated: ' + str(e))
+
+                heatmap = st.session_state.get('xai_heatmap')
+
+                if (
+                    heatmap is not None
+                    and st.session_state.get('xai_heatmap_target') == target_label
+                ):
+                    xai_z = st.slider(
+                        'Grad-CAM axial slice',
+                        0,
+                        heatmap.shape[2] - 1,
+                        heatmap.shape[2] // 2,
+                        key='xai_axial_slice'
+                    )
+
+                    import matplotlib.pyplot as plt
+
+                    fig, ax = plt.subplots(figsize=(5, 4))
+
+                    visual = ax.imshow(
+                        heatmap[:, :, xai_z].T[::-1],
+                        cmap='turbo',
+                        vmin=0,
+                        vmax=1,
+                        interpolation='nearest'
+                    )
+
+                    ax.set_title(
+                        f'Grad-CAM — Label {target_label}',
+                        fontsize=10
+                    )
+                    ax.axis('off')
+
+                    fig.colorbar(
+                        visual,
+                        ax=ax,
+                        fraction=0.046,
+                        pad=0.04,
+                        label='Attribution'
+                    )
+
+                    fig.tight_layout()
+                    st.pyplot(fig, use_container_width=False)
+                    plt.close(fig)
 
         if len(results) > 1:
 
@@ -337,6 +483,8 @@ if page == 'MRI segmentation & 3D':
             for key in [
                 'seg_case',
                 'seg_paths',
+                'seg_original_paths',
+                'seg_registration',
                 'seg_results',
                 'seg_bundle'
             ]:

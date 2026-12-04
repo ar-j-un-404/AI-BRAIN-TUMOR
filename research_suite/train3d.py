@@ -35,14 +35,50 @@ def train(args):
     if min(args.epochs,args.steps,args.validate_every,args.accumulate)<1: raise ValueError('Training counts must be positive')
     print('GPU memory smoke check...', flush=True); print(smoke(patch,len(channels)), flush=True)
     root, splits, split_hashes = load_splits(project)
-    selected = {s: splits[s][:args.pilot_train if s=='train' else args.pilot_validation] if args.pilot else splits[s]
-                for s in ['train','validation']}
+
+    if args.fold_manifest:
+        if args.pilot:
+            raise ValueError("Pilot mode cannot be combined with fold mode.")
+        manifest = read(Path(args.fold_manifest))
+        folds = manifest["folds"]
+        if args.fold_index < 0 or args.fold_index >= len(folds):
+            raise ValueError("Invalid fold index.")
+
+        fold = folds[args.fold_index]
+        train_ids = set(fold["train_ids"])
+        held_out_ids = set(fold["held_out_ids"])
+        available = {row["case_id"]: row for row in splits["train"]}
+
+        if train_ids & held_out_ids:
+            raise ValueError("Training and held-out patients overlap.")
+        if train_ids | held_out_ids != set(available):
+            raise ValueError("Fold does not exactly cover the training partition.")
+
+        selected = {
+            "train": [available[cid] for cid in sorted(train_ids)],
+            "validation": [],
+        }
+        print(
+            f"FOLD {args.fold_index}: "
+            f"train={len(selected['train'])}, "
+            f"held_out={len(held_out_ids)}",
+            flush=True,
+        )
+    else:
+        selected = {
+            s: splits[s][:args.pilot_train if s == "train" else args.pilot_validation]
+            if args.pilot else splits[s]
+            for s in ["train", "validation"]
+        }
     config = {'task':'segmentation3d', 'protocol':'msd-normalized-native-1mm-3d-v1',
         'channels':channels,'patch':list(patch),'base':8,'dropout':.1,'seed':args.seed,
         'epochs':args.epochs,'steps_per_epoch':args.steps,'validate_every':args.validate_every,
         'learning_rate':args.lr,'accumulate':args.accumulate,'pilot':args.pilot,
         'case_ids':{s:[r['case_id'] for r in selected[s]] for s in selected},
-        'split_sha256':split_hashes,'code_sha256':code_hashes(),'torch_version':str(torch.__version__)}
+        'split_sha256':split_hashes,'code_sha256':code_hashes(),'torch_version':str(torch.__version__),
+        'fold_manifest':str(Path(args.fold_manifest).resolve()) if args.fold_manifest else None,
+        'fold_index':args.fold_index if args.fold_manifest else None,
+        'selection_method':'fixed_final_epoch' if args.fold_manifest else 'best_validation_dice'}
     if out.exists():
         if not args.resume: raise ValueError(f'Output already exists: {out}. Use --resume or a new output name.')
         if read(out/'config.json')!=config: raise ValueError('Resume configuration/code/split mismatch')
@@ -82,7 +118,7 @@ def train(args):
                 scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
             if step%25==0 or step==args.steps: print(f'Epoch {epoch}/{args.epochs} | patch {step}/{args.steps} | loss {np.mean(losses):.4f}',flush=True)
         entry={'epoch':epoch,'train_loss':float(np.mean(losses))}; validation=None
-        if epoch%args.validate_every==0 or epoch==args.epochs:
+        if not args.fold_manifest and (epoch%args.validate_every==0 or epoch==args.epochs):
             cases=[]
             for i,folder in enumerate(folders['validation'],1):
                 print(f'Full-volume validation {i}/{len(folders["validation"])}',flush=True)
@@ -96,12 +132,30 @@ def train(args):
                 save_checkpoint(out/'best.pt',{'model_state':model.state_dict(),'config':config,'epoch':epoch,
                     'validation':validation,'selection':'mean of defined WT/TC/ET case-mean Dice','data_fingerprint_sha256':sha(out/'fingerprints.json')})
                 print(f'New best development Dice: {best:.4f}',flush=True)
+        if args.fold_manifest and epoch == args.epochs:
+            save_checkpoint(out/'best.pt', {
+                'model_state': model.state_dict(),
+                'config': config,
+                'epoch': epoch,
+                'validation': None,
+                'selection': 'fixed final epoch; no held-out fold used for selection',
+                'data_fingerprint_sha256': sha(out/'fingerprints.json'),
+            })
+            print('Saved fixed final-epoch fold checkpoint.', flush=True)
+
         entry['seconds']=time.perf_counter()-began; history.append(entry); dump(out/'history.json',history)
         save_checkpoint(out/'last.pt',{'model_state':model.state_dict(),'config':config,'epoch':epoch,
             'optimizer':optimizer.state_dict(),'scaler':scaler.state_dict(),'history':history,'best':best,
             'rng':torch.get_rng_state(),'cuda_rng':torch.cuda.get_rng_state_all() if dev.type=='cuda' else []})
-    dump(out/'completion.json',{'best_validation_mean_regional_dice':best,'checkpoint_sha256':sha(out/'best.pt'),
-        'internal_test_opened':False,'external_validation':False,'pilot':args.pilot})
+    dump(out/'completion.json', {
+        'best_validation_mean_regional_dice': None if args.fold_manifest else best,
+        'checkpoint_sha256': sha(out/'best.pt'),
+        'internal_test_opened': False,
+        'external_validation': False,
+        'pilot': args.pilot,
+        'fold_index': args.fold_index if args.fold_manifest else None,
+        'selection_method': 'fixed_final_epoch' if args.fold_manifest else 'best_validation_dice',
+    })
     print(f'Completed: {out}\nDevelopment results only. Reserved test scans were not opened.')
 
 def parser():
@@ -112,7 +166,10 @@ def parser():
     p.add_argument('--patch',type=int,nargs=3,default=[64,96,96]); p.add_argument('--channels',type=int,nargs='+',default=[0,1,2,3])
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--seed',type=int,default=42)
     p.add_argument('--validate-every',type=int,default=1); p.add_argument('--accumulate',type=int,default=2)
-    p.add_argument('--resume',action='store_true'); p.add_argument('--smoke-only',action='store_true'); return p
+    p.add_argument('--resume',action='store_true'); p.add_argument('--smoke-only',action='store_true')
+    p.add_argument('--fold-manifest',default=None)
+    p.add_argument('--fold-index',type=int,default=0)
+    return p
 if __name__=='__main__':
     args=parser().parse_args()
     if args.smoke_only: print(smoke(tuple(args.patch),len(args.channels)))

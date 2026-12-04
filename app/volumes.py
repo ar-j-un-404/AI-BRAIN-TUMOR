@@ -7,7 +7,10 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from networks import enable_mc_dropout
+try:
+    from .networks import enable_mc_dropout
+except ImportError:
+    from networks import enable_mc_dropout
 
 
 class Patches(Dataset):
