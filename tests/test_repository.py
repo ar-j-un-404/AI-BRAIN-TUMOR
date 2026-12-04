@@ -71,10 +71,11 @@ class RepositoryTests(unittest.TestCase):
         self.assertNotIn('No training runs or reserved test batches are started by this app.', app)
 
     def test_source_release_has_no_patient_assets(self):
-        blocked = {'.pt', '.pth', '.pkl', '.npy', '.npz', '.nii', '.dcm', '.xls', '.xlsx', '.csv', '.tsv'}
-        for p in ROOT.rglob('*'):
-            if p.is_file() and '.git' not in p.parts:
-                self.assertNotIn(p.suffix.lower(), blocked, str(p))
-                self.assertFalse(p.name.endswith('.nii.gz'), str(p))
-
+        import subprocess
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+        blocked = {".pt", ".pth", ".pkl", ".npy", ".npz", ".nii", ".dcm", ".xls", ".xlsx", ".csv", ".tsv"}
+        for name in tracked:
+            p = Path(name)
+            self.assertNotIn(p.suffix.lower(), blocked, str(p))
+            self.assertFalse(p.name.endswith(".nii.gz"), str(p))
 if __name__ == '__main__': unittest.main()

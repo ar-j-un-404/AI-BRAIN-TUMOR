@@ -14,6 +14,8 @@ from common import load_checkpoint,device
 from app_support import load_2d
 from networks import UNet3D
 from volumes import sliding,uncertainty_maps
+from xai import gradcam_3d
+from reliability import extract_sure3d_features
 
 
 def clear_gpu():
@@ -67,15 +69,67 @@ def run_segment(kind,project,case,paths,output,progress=None,mc=False):
         if not np.allclose(case['spacing'],[1,1,1],atol=1e-3):raise ValueError('Small 3D model requires reviewed 1-mm isotropic scans.')
         model=UNet3D(len(config['channels']),base=config.get('base',8),dropout=config.get('dropout',.1)).to(dev)
         model.load_state_dict(ck['model_state']);model.eval()
-        prob=sliding(model,case['images'],dev,config['patch'],config['channels'])
-        pred=prob.argmax(0).astype(np.uint8).transpose(2,1,0)
-        extra={'entropy':(-(prob*np.log(np.maximum(prob,1e-8))).sum(0)/np.log(4)).transpose(2,1,0)}
         if mc:
-            _,_,mi=uncertainty_maps(model,case['images'],dev,config['patch'],config['channels'],4)
+            prob, predictive_entropy, mi = uncertainty_maps(model,case['images'],dev,config['patch'],config['channels'],4)
+        else:
+            prob=sliding(model,case['images'],dev,config['patch'],config['channels'])
+            predictive_entropy=-(prob*np.log(np.maximum(prob,1e-8))).sum(0)/np.log(4)
+        pred=prob.argmax(0).astype(np.uint8).transpose(2,1,0)
+        extra={'entropy':predictive_entropy.transpose(2,1,0)}
+        if mc:
             extra['mi']=mi.transpose(2,1,0)
+        extra['sure3d'] = extract_sure3d_features(
+            pred,
+            case['spacing'],
+            entropy=extra['entropy'],
+            mutual_information=extra.get('mi')
+        )
         return pred,{'kind':kind,'checkpoint':str(path),'checkpoint_sha256':sha(path),'epoch':ck['epoch'],'protocol':config['protocol']},extra
     finally:
         if model is not None:del model
+        clear_gpu()
+def explain_small3d(project, case, target_class=3):
+    project = Path(project)
+    dev = device()
+    model = None
+
+    try:
+        path = project / 'runs/3d_full_all4_seed42/best.pt'
+        ck = load_checkpoint(path)
+        config = ck['config']
+
+        if (
+            config['task'] != 'segmentation3d'
+            or config['protocol'] != 'msd-normalized-native-1mm-3d-v1'
+        ):
+            raise ValueError('Unsupported 3D model protocol.')
+
+        if not np.allclose(case['spacing'], [1, 1, 1], atol=1e-3):
+            raise ValueError('Small 3D model requires reviewed 1-mm isotropic scans.')
+
+        model = UNet3D(
+            len(config['channels']),
+            base=config.get('base', 8),
+            dropout=config.get('dropout', .1)
+        ).to(dev)
+
+        model.load_state_dict(ck['model_state'])
+        model.eval()
+
+        heatmap = gradcam_3d(
+            model,
+            case['images'],
+            dev,
+            config['patch'],
+            config['channels'],
+            target_class=target_class
+        )
+
+        return heatmap
+
+    finally:
+        if model is not None:
+            del model
         clear_gpu()
 
 
