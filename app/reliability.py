@@ -1,5 +1,3 @@
-"""SURE-3D: Subregion-specific uncertainty and reliability features."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -83,12 +81,6 @@ def _region_features(mask, spacing_mm, entropy=None, mutual_information=None):
 
 
 def extract_sure3d_features(segmentation, spacing_mm, entropy=None, mutual_information=None):
-    """Extract inference-time features for WT, TC and ET.
-
-    Arrays must share the same 3D voxel grid. Spacing is supplied in
-    (x, y, z) millimetres, matching the image geometry metadata.
-    Uncertainty maps must be finite and expressed on a consistent scale.
-    """
     segmentation = np.asarray(segmentation)
     if segmentation.ndim != 3:
         raise ValueError("Segmentation must be a 3D label map.")

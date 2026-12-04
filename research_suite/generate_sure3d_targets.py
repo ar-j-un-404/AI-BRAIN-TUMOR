@@ -70,7 +70,6 @@ def main():
 
     cache_root = data_project / "data" / "stage3_cache_v1"
 
-    # Build and verify the OOF record lookup.
     oof_records = {}
     oof_manifest_hashes = {}
 
@@ -138,7 +137,6 @@ def main():
             if prediction_metadata["reference_mask_used_for_prediction"] is not False:
                 raise ValueError(f"{case_id}: reference mask used for prediction")
 
-            # This validates the source files and cached reference mask.
             cache_info = prepare_case(root, row, cache_root)
             mask_path = cache_root / case_id / "masks.npy"
 

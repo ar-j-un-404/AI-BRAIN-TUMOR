@@ -105,7 +105,6 @@ def main():
                 "predicted_error_ml": np.maximum(oof_prediction, 0),
             }))
 
-        # Training-fold median baseline, evaluated on identical splits.
         median_prediction = np.full(len(y), np.nan)
 
         for train_idx, test_idx in cv.split(X):

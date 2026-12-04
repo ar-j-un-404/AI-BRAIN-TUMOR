@@ -92,8 +92,6 @@ def main():
 
         row = available[case_id]
 
-        # Preprocessing validates and caches the reference mask,
-        # but the reference mask is never passed to prediction.
         info = prepare_case(root, row, cache_root)
 
         if not np.allclose(info["spacing"], [1, 1, 1], atol=1e-3):
