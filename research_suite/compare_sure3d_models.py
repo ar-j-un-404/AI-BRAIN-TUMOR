@@ -125,7 +125,6 @@ def metrics_for_sample(frame):
             for coverage in COVERAGES
         ])
 
-        # Normalize AURC over the evaluated coverage interval [0.1, 1.0].
         aurc = float(
             np.trapezoid(curve, COVERAGES)
             / (COVERAGES[-1] - COVERAGES[0])
