@@ -1,6 +1,6 @@
 # BrainTumor AI
 
-A research workspace for brain MRI segmentation, 3D visualization, exploratory classification, uncertainty analysis, and SURE-3D segmentation-reliability experiments.
+A research workspace for brain MRI segmentation, 3D visualization, exploratory classification, uncertainty analysis, explainability, and SURE-3D segmentation-reliability experiments.
 
 > **Research prototype only.** This project is not a medical device and must not be used for diagnosis, treatment decisions, or patient care.
 
@@ -13,8 +13,12 @@ A research workspace for brain MRI segmentation, 3D visualization, exploratory c
 - Interactive slice viewing and 3D tumor-region surface visualization.
 - Optional reference-mask comparison and export of segmentation masks and analysis reports.
 - Physical-space measurements using image geometry.
+- Optional rigid 3D registration of T1w, T1ce, and T2w to FLAIR when four separate modality paths are supplied.
+- Registration reports include transform and image-geometry diagnostics.
 
-The application expects inputs to satisfy the selected model's preprocessing and alignment requirements. It does not automatically register or skull-strip arbitrary scans.
+Registration uses FLAIR as the fixed reference and resamples the other modalities onto its spatial grid. Registration metrics are optimization diagnostics, not proof of anatomical alignment. Review registered images before interpreting segmentation. Registration does not replace appropriate preprocessing, skull stripping, modality verification, or quality control.
+
+When registration is not enabled, inputs must already satisfy the selected model's preprocessing and alignment requirements. The application does not automatically skull-strip arbitrary scans.
 
 ### Tumor-presence classification
 
@@ -32,9 +36,15 @@ Classification scores are not guaranteed to be calibrated probabilities and are 
 
 The language model explains available research outputs; it does not independently validate model predictions or provide clinical advice.
 
+### Explainability and uncertainty
+
+- Small 3D model Grad-CAM attribution visualization for selected output labels.
+- Four-pass Monte Carlo dropout workflow for experimental predictive-entropy and mutual-information maps.
+- Uncertainty visualizations are model-behavior diagnostics, not calibrated confidence or clinical evidence.
+
 ### SURE-3D reliability research
 
-SURE-3D is an experimental framework for estimating the absolute volume-measurement error of predicted whole tumor (WT), tumor core (TC), and enhancing tumor (ET) regions.
+SURE-3D is an experimental framework for estimating the absolute volume-measurement error of predicted whole tumor (WT), tumor core (TC), and enhancing tumor (ET) regions. It estimates error in millilitres; it does not estimate voxel-wise correctness or diagnostic probability.
 
 The research workflow includes:
 
@@ -46,12 +56,55 @@ The research workflow includes:
 - Risk-versus-coverage analysis and bootstrap model comparisons.
 - A post-hoc calibration experiment using isotonic regression and split-conformal error intervals.
 
-**What SURE-3D does not establish:** voxel-wise probability calibration, diagnostic confidence, clinical safety, or guaranteed performance on new hospitals. Its error estimates and intervals are research outputs that require independent validation.
+#### SURE-3D inference integration
+
+The connected Streamlit application can load SURE-3D Random Forest predictors and display estimated WT, TC, and ET absolute volume error in millilitres alongside the segmentation analysis.
+
+- The deployment predictor expects a manifest containing 42 ordered feature columns.
+- Separate Random Forest regressors are used for WT, TC, and ET.
+- The checked-in training script builds the deployment artifacts from the development OOF feature and target tables.
+- The deployment training script expects exactly 338 matched development cases and verifies case IDs, fold assignments, feature count, and finite values before fitting.
+- The model loader checks the manifest and required model artifacts before inference.
+
+To create the local deployment artifacts, first generate the authorized development feature and target files, then run from the repository root:
+
+```cmd
+python research_suite\\train_sure3d_deployment.py
+```
+
+The script reads:
+
+```text
+research_suite/
+  features/
+    sure3d_oof_features.csv
+  targets/
+    sure3d_volume_error_targets.csv
+```
+
+It writes the three region-specific model artifacts and manifest under:
+
+```text
+app/
+  models/
+    sure3d_rf_v1/
+      manifest.json
+      wt_randomforest.joblib
+      tc_randomforest.joblib
+      et_randomforest.joblib
+```
+
+The script refuses to overwrite an existing output directory. Preserve existing artifacts before creating a new model version. The model files and source research tables are local research artifacts and are not included automatically in the repository.
+
+**What SURE-3D does not establish:** voxel-wise probability calibration, diagnostic confidence, clinical safety, or guaranteed performance on new hospitals. The deployed estimates are development-trained research outputs. Their errors and intervals require independent evaluation, feature-distribution checks, and validation on appropriate held-out and external cohorts before stronger claims can be made.
+
+The current deployment predictor reports its status as experimental and records that internal-test and external-validation data were not used to train its models. This is not evidence that the predictor has passed internal-test or external validation.
 
 ## Repository layout
 
 ```text
-app/                    Streamlit application and inference/reliability modules
+app/                    Streamlit application, registration, inference, and reliability modules
+  models/               Local deployment model artifacts (not necessarily tracked)
 explanation_ai/         Local LLM explanation engine
 research_suite/         3D training, OOF, evaluation, and SURE-3D research scripts
 experiments/            Supporting experiments and audits
@@ -62,7 +115,7 @@ configure_windows.py    Windows configuration helper
 requirements.txt        Python dependency pins
 ```
 
-Some research inputs and outputs are intentionally not included in Git. MRI datasets, patient manifests, trained checkpoints, OOF volumes, and generated feature/target tables must be supplied from the authorized local research environment.
+Some research inputs and outputs are intentionally not included in Git. MRI datasets, patient manifests, trained checkpoints, OOF volumes, generated feature/target tables, and local deployment model artifacts must be supplied or generated within the authorized local research environment.
 
 ## Quick start (Windows)
 
@@ -70,13 +123,14 @@ Some research inputs and outputs are intentionally not included in Git. MRI data
 2. Open Command Prompt in the repository directory.
 3. Create or activate the Python environment used by the project.
 4. Install the dependencies appropriate to that environment.
-5. Start the application:
+5. Configure the project paths if this is a new installation.
+6. Start the application:
 
 ```cmd
 START_APP.bat
 ```
 
-Use the existing project environment and model checkpoints where available. PyTorch must be installed with a build compatible with the machine's CUDA setup. nnU-Net has its own dependency and environment requirements; install and configure it separately when using the nnU-Net workflow.
+Use the existing project environment and model checkpoints where available. PyTorch must be installed with a build compatible with the machine's CUDA setup. The registration workflow requires SimpleITK. SURE-3D deployment training and inference require the project's compatible NumPy, pandas, scikit-learn, and joblib environment. nnU-Net has its own dependency and environment requirements; install and configure it separately when using the nnU-Net workflow.
 
 ### Command-line configuration
 
@@ -145,6 +199,17 @@ These evaluation contexts and checkpoint-selection procedures differ; do not tre
 The previously reported BTC + IXI classifier baseline used 36 BTC development participants (25 tumor and 11 healthy): 75.00% accuracy, 59.09% balanced accuracy, 100% sensitivity, and 18.18% specificity. This small development result is not evidence of generalizable diagnostic performance.
 
 See [docs/RESULTS.md](docs/RESULTS.md) for additional context and limitations.
+
+## Testing
+
+Run the relevant test suites from the repository root using the Python environment configured for the project. For example:
+
+```cmd
+python -m pytest tests
+python -m pytest research_suite\\tests
+```
+
+Some research and integration tests require optional dependencies, local checkpoints, or authorized data artifacts. A passing unit-test suite does not establish model accuracy, clinical validity, or external generalization.
 
 ## Data, privacy, and reproducibility
 
