@@ -35,11 +35,29 @@ def test_sliding_coverage_and_normalization():
     out=sliding(Constant(),x,torch.device('cpu'),(16,16,16));assert out.shape==(4,19,21,13)
     assert np.allclose(out,.25)
 
+
 def test_uncertainty_ranges():
-    x=np.random.default_rng(0).normal(size=(16,4,16,16)).astype(np.float32)
-    model=UNet3D(dropout=.2);p,h,mi=uncertainty_maps(model,x,torch.device('cpu'),(16,16,16),[0,1,2,3],2)
-    assert np.allclose(p.sum(0),1,atol=1e-6);assert h.min()>=0 and h.max()<=1.00001
-    assert mi.min()>=0 and np.all(mi<=h+1e-6);assert not model.training
+    x = np.random.default_rng(0).normal(
+        size=(16, 4, 16, 16)
+    ).astype(np.float32)
+
+    model = UNet3D(dropout=0.2)
+    model.eval()
+
+    p, h, mi = uncertainty_maps(
+        model,
+        x,
+        torch.device("cpu"),
+        (16, 16, 16),
+        [0, 1, 2, 3],
+        2,
+    )
+
+    assert np.allclose(p.sum(0), 1, atol=1e-6)
+    assert h.min() >= 0 and h.max() <= 1.00001
+    assert mi.min() >= 0
+    assert np.all(mi <= h + 1e-6)
+    assert not model.training
 
 def test_metric_mapping_empty_and_physical_distance():
     p=np.zeros((8,8,8),np.uint8);t=p.copy();p[2,2,2]=3;t[3,2,2]=3
