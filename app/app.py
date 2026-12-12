@@ -1,3 +1,4 @@
+
 import json
 import shutil
 import uuid
@@ -7,12 +8,14 @@ import numpy as np
 import streamlit as st
 
 from contracts import MODEL_REL, read
+from explanation_ai_ui import render_explanation_ai
 from quantification import quantify_segmentation
 from engine import prepare_inputs, mask_bytes, measurements
 from viewer import build_viewer
 from app_support import analysis_bundle, report_payload
 from integrations import run_segment, classify_t1, explain_small3d
 from registration import register_modalities
+from sure3d_predictor import predict_sure3d
 
 
 st.set_page_config(page_title='BrainTumor AI · Connected', layout='wide')
@@ -34,6 +37,7 @@ page = st.sidebar.radio(
     [
         'MRI segmentation & 3D',
         'T1 classification',
+        'Explanation AI',
         'Models & results',
         'Experiment comparisons'
     ]
@@ -66,6 +70,7 @@ if page == 'MRI segmentation & 3D':
             st.text_input(name + ' path', key='path_' + name)
             for name in ['FLAIR', 'T1w', 'T1ce', 'T2w']
         ]
+
 
     else:
         upload = st.file_uploader(
@@ -331,12 +336,14 @@ if page == 'MRI segmentation & 3D':
             extra = result['extra']
 
             sure3d = extra.get('sure3d')
+
             if sure3d and sure3d.get('subregions'):
                 st.divider()
                 st.subheader('SURE-3D — Subregion reliability indicators')
+
                 st.caption(
-                    'Experimental, uncalibrated indicators; not predicted '
-                    'measurement errors or clinical confidence.'
+                    'Experimental research indicators. These are not '
+                    'clinical confidence scores or validated error estimates.'
                 )
 
                 regions = sure3d['subregions']
@@ -344,6 +351,7 @@ if page == 'MRI segmentation & 3D':
 
                 for col, name in zip(cols, ('WT', 'TC', 'ET')):
                     features = regions[name]
+
                     with col:
                         st.markdown(f'**{name}**')
                         st.metric('Volume (mL)', f"{features['volume_ml']:.3f}")
@@ -372,6 +380,49 @@ if page == 'MRI segmentation & 3D':
                     f"Method: {sure3d.get('method', 'SURE-3D')} | "
                     f"Status: {sure3d.get('status', 'not calibrated')}"
                 )
+
+                if extra.get('mi') is not None:
+                    st.divider()
+                    st.subheader('SURE-3D — Experimental volume-error estimates')
+
+                    st.warning(
+                        'Development-trained research models only. Estimates '
+                        'have not been independently or clinically validated. '
+                        'They are not probabilities or guarantees of segmentation accuracy.'
+                    )
+
+                    st.caption(
+                        'Estimated absolute segmentation volume error (mL). '
+                        'Random Forest estimates are displayed.'
+                    )
+
+                    try:
+                        estimates = predict_sure3d(sure3d)
+                        predictions = estimates['models']
+
+                        for name in ('WT', 'TC', 'ET'):
+                            st.markdown(f'**{name}**')
+                            st.metric(
+                                'Random Forest estimate (mL)',
+                                format(predictions[name][chr(82)+chr(97)+chr(110)+chr(100)+chr(111)+chr(109)+chr(70)+chr(111)+chr(114)+chr(101)+chr(115)+chr(116)], '.3f')
+                            )
+
+                        st.caption(
+                            'Training cohort: 338 development cases. '
+                            'Internal test and external validation were not used '
+                            'to train these predictors.'
+                        )
+
+                    except Exception as error:
+                        st.error(
+                            f'SURE-3D prediction unavailable: {error}'
+                        )
+
+                else:
+                    st.info(
+                        'Enable four-pass MC uncertainty and rerun Small 3D '
+                        'segmentation to calculate model-based estimates.'
+                    )
 
             if extra.get('entropy') is not None or extra.get('mi') is not None:
                 z = st.slider(
@@ -416,9 +467,11 @@ if page == 'MRI segmentation & 3D':
                                 case,
                                 target_class=target_label
                             )
+
                         st.session_state['xai_heatmap'] = heatmap
                         st.session_state['xai_heatmap_target'] = target_label
                         st.success('Grad-CAM generated.')
+
                     except Exception as e:
                         st.session_state.pop('xai_heatmap', None)
                         st.error('Grad-CAM could not be generated: ' + str(e))
@@ -579,9 +632,10 @@ elif page == 'T1 classification':
         'Unmatched scans use the mean of five fold scores, an unvalidated ensemble. '
         'These settings do not create new performance evidence.'
     )
+elif page == 'Explanation AI':
+    render_explanation_ai()
 
-
-elif page=='Models & results':
+elif page == 'Models & results':
 
     st.subheader('Connected models')
 
@@ -604,6 +658,17 @@ elif page=='Models & results':
         'Small 3D checkpoint':
             project / 'runs/3d_full_all4_seed42/best.pt'
     }
+
+    sure3d_model_dir = HERE / 'models' / 'sure3d_rf_v1'
+
+    for region in ('WT', 'TC', 'ET'):
+        for model_name in ('RandomForest',):
+            filename = f"{region.lower()}_{model_name.lower()}.joblib"
+            checks[f'SURE-3D {region} {model_name}'] = (
+                sure3d_model_dir / filename
+            )
+
+    checks['SURE-3D manifest'] = sure3d_model_dir / 'manifest.json'
 
     root = Path(
         SETTINGS.get('classifier_results') or 'CLASSIFIER_NOT_CONFIGURED'
